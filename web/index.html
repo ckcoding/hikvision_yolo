@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>最小性能 HLS 播放示例</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #111; color: #eee; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    .wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; padding: 12px; }
+    .panel { display: flex; flex-direction: row; align-items: flex-start; justify-content: center; gap: 16px; width: 100%; max-width: 1200px; }
+    .player { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .sidebar { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    video { width: min(100vw, 960px); height: auto; background: #000; outline: none; border: 1px solid #333; border-radius: 6px; }
+    .tip { font-size: 12px; color: #aaa; text-align: center; }
+    .err { color: #ff6b6b; }
+    .ctrl { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 48px); gap: 8px; align-items: center; justify-items: center; margin-top: 6px; }
+    .ctrl button { width: 64px; height: 48px; background: #1e1e1e; color: #eee; border: 1px solid #333; border-radius: 6px; cursor: pointer; }
+    .ctrl button:active { background: #2a2a2a; }
+    .ctrl .empty { visibility: hidden; }
+    .row { display: flex; align-items: center; gap: 8px; color: #ccc; font-size: 13px; }
+    select, input[type="range"] { background: #1e1e1e; color: #eee; border: 1px solid #333; border-radius: 4px; padding: 2px 6px; }
+    @media (max-width: 900px) {
+      .panel { flex-direction: column; }
+    }
+  </style>
+  <!-- hls.js (只在需要时用于 MSE) -->
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js" integrity="sha256-fsuZtFNEJ3iK9eHApE1wR4r7mYF+M1a8p0j4nC8XzV4=" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="panel">
+      <div class="player">
+        <video id="player" controls playsinline muted></video>
+        <div class="tip" id="tip">正在准备播放… 若无法播放，请确认 HLS 清单可访问且浏览器允许自动播放（已静音）。</div>
+      </div>
+      <div class="sidebar">
+        <div class="row">
+          <span>PTZ 速度</span>
+          <input id="speed" type="range" min="10" max="100" step="10" value="40" />
+          <span id="speedVal">40</span>
+        </div>
+        <div class="ctrl" id="ptz">
+          <span class="empty"></span>
+          <button data-dir="up">上</button>
+          <span class="empty"></span>
+          <button data-dir="left">左</button>
+          <span class="empty"></span>
+          <button data-dir="right">右</button>
+          <span class="empty"></span>
+          <button data-dir="down">下</button>
+          <span class="empty"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const video = document.getElementById('player');
+      const tip = document.getElementById('tip');
+      // 你的 HLS 地址（由后端/FFmpeg 生成）
+      const src = 'hls/stream.m3u8';
+      // 后端 PTZ API（默认开发：本机 8001 端口）
+      const PTZ_API = 'http://127.0.0.1:8001/api/ptz';
+
+      function setTip(msg, isErr) {
+        tip.textContent = msg;
+        tip.className = 'tip' + (isErr ? ' err' : '');
+      }
+
+      async function start() {
+        try {
+          if (Hls.isSupported()) {
+            const hls = new Hls({
+              enableWorker: true,
+              lowLatencyMode: true,
+              backBufferLength: 30,
+              liveSyncDuration: 2,
+              liveMaxLatencyDuration: 6,
+            });
+            hls.on(Hls.Events.ERROR, function (event, data) {
+              console.error('HLS error:', data);
+              if (data.fatal) setTip('播放错误：' + data.type + ' / ' + data.details, true);
+            });
+            hls.loadSource(src);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, function () {
+              video.play().catch(() => {
+                setTip('已就绪。请点击播放按钮开始观看。', false);
+              });
+            });
+          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            // Safari 原生 HLS
+            video.src = src;
+            video.addEventListener('loadedmetadata', function () {
+              video.play().catch(() => {
+                setTip('已就绪。请点击播放按钮开始观看。', false);
+              });
+            });
+          } else {
+            setTip('此浏览器不支持 HLS 播放，请更换现代浏览器（或使用 Safari）。', true);
+          }
+        } catch (e) {
+          console.error(e);
+          setTip('初始化失败：' + (e && e.message ? e.message : e), true);
+        }
+      }
+      start();
+
+      // PTZ 控制
+      const ctrl = document.getElementById('ptz');
+      const speedSlider = document.getElementById('speed');
+      const speedVal = document.getElementById('speedVal');
+      speedSlider.addEventListener('input', () => speedVal.textContent = speedSlider.value);
+
+      function sendPTZ(action, isStop) {
+        const spd = parseInt(speedSlider.value, 10) || 40;
+        return fetch(PTZ_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, speed: spd, stop: !!isStop }),
+        }).then(async (r) => {
+          if (!r.ok) throw new Error('PTZ 请求失败 ' + r.status);
+        }).catch((e) => {
+          console.error('PTZ error', e);
+          setTip('PTZ 控制失败：' + e.message + '（请确认已启动后端并配置相机）', true);
+        });
+      }
+
+      // 按住移动，松开停止
+      ctrl.addEventListener('pointerdown', (ev) => {
+        const btn = ev.target.closest('button[data-dir]');
+        if (!btn) return;
+        const dir = btn.getAttribute('data-dir');
+        sendPTZ(dir, false);
+        btn.setPointerCapture(ev.pointerId);
+      });
+      ctrl.addEventListener('pointerup', (ev) => {
+        const btn = ev.target.closest('button[data-dir]');
+        if (!btn) return;
+        const dir = btn.getAttribute('data-dir');
+        sendPTZ(dir, true);
+      });
+      ctrl.addEventListener('pointercancel', (ev) => {
+        const btn = ev.target.closest('button[data-dir]');
+        if (!btn) return;
+        const dir = btn.getAttribute('data-dir');
+        sendPTZ(dir, true);
+      });
+    })();
+  </script>
+</body>
+</html>
